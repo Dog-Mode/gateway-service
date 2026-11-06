@@ -10,15 +10,19 @@ Public entry point for the web client. Authenticate incoming requests and route 
 appropriate services, following the parent repository's architecture rules. Domain services remain
 responsible for their own authorization checks and business rules.
 
-This repository currently contains setup documentation only; no gateway runtime exists yet.
+This repository contains the default Cargo binary scaffold; no HTTP gateway is implemented yet.
 
 ## Stack
 
-TBD — language, framework, runtime version, and package manager await the owner's decision.
+Rust (edition 2024), managed with Cargo. Actix Web was chosen by Matheus but is not installed yet.
+The scaffold was built with Rust 1.97.0. No toolchain version is pinned yet.
 
 ## Commands
 
-TBD — install, run, test, and lint commands will be defined with the implementation.
+- Build: `cargo build --locked`.
+- Run: `cargo run --locked` (currently prints `Hello, world!` and exits).
+- Test: `cargo test --locked` (no tests exist yet).
+- Lint: TBD — no project lint configuration is defined yet.
 
 ## Conventions
 
