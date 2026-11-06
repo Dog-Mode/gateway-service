@@ -1,0 +1,36 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "DogMode Gateway",
+    "version": "0.1.0",
+    "description": "Initial liveness endpoint. Authentication and upstream routing are not implemented."
+  },
+  "paths": {
+    "/health": {
+      "get": {
+        "operationId": "getHealth",
+        "summary": "Check gateway process liveness",
+        "description": "Does not check authentication, worker, database, or broker availability.",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Gateway is running",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["status"],
+                  "additionalProperties": false,
+                  "properties": {
+                    "status": {"type": "string", "enum": ["ok"]}
+                  }
+                },
+                "example": {"status": "ok"}
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
