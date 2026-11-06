@@ -2,13 +2,19 @@
 
 ## Owner
 
-Matheus (@matheusluciano99). The owner chooses the stack and service conventions.
+Bolívia (Matheus, @matheusluciano99), M1. Owns the API Gateway and cross-service communication.
+Works with Iran (M2) on architecture and software engineering. The owner chooses the stack and conventions.
 
 ## Responsibility
 
-Public entry point for the web client. Authenticate incoming requests and route them to the
-appropriate services, following the parent repository's architecture rules. Domain services remain
-responsible for their own authorization checks and business rules.
+Public entry point for the web client. Validate incoming identity using the contract owned by
+`auth-service` (Iran), and route materials requests to `worker-service` (Miqueias and Yuri).
+Coordinate service communication: timeouts, correlation, error propagation and bounded retries for
+idempotent operations. Strip untrusted client identity headers before forwarding verified identity.
+Domain services still verify identity and authorize every non-health operation themselves.
+
+Do not host agents, decide material identity, execute SQL, or own user credentials. Auth owns identity;
+the worker owns materials, requests, evidence and decisions. Iran coordinates CI/CD, including this repo.
 
 This repository contains the default Cargo binary scaffold; no HTTP gateway is implemented yet.
 
@@ -34,9 +40,15 @@ rules and non-optional engineering invariants apply.
 TBD — routes, authentication integration, and upstream contracts require agreement with the
 affected service owners. No API contract is published yet.
 
+Agree identity propagation with Iran and query/command routing with Miqueias and Yuri. The whiteboard's
+GET and POST/PUT/DELETE lanes describe intent, not final paths or payloads. API-triggered worker execution
+may be synchronous or asynchronous; that choice is still TBD. Never report a write as successful before
+the worker confirms persistence. Authentication failure must not fall through to anonymous access.
+
 The implementation must provide a dependency-free `GET /health`, a Dockerfile, an example environment
 file, and an OpenAPI contract before it is integrated into the parent's Docker Compose stack.
 
 ## Data
 
-TBD — persistence requirements have not been decided. Never access another service's database.
+No materials or credential store, and no ETL imports. Technical persistence requirements are TBD.
+Never access another service's database. Configuration, logs and telemetry must not expose secrets.
