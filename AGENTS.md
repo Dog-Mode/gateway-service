@@ -4,11 +4,18 @@
 
 Matheus (@matheusluciano99). The owner chooses the stack and service conventions.
 
+The team's M1 assignment is API Gateway and communication between microservices, assigned to Bolívia.
+The canonical team responsibility map is in the parent repository's `AGENTS.md`.
+
 ## Responsibility
 
 Public entry point for the web client. Authenticate incoming requests and route them to the
 appropriate services, following the parent repository's architecture rules. Domain services remain
 responsible for their own authorization checks and business rules.
+
+M1 coordinates communication between services. Iran (M2) owns Auth and CI/CD; integrate the agreed
+authentication contract at the gateway. The engineering pair helps each other with architecture
+and software engineering.
 
 This repository contains the default Cargo binary scaffold; no HTTP gateway is implemented yet.
 
@@ -33,6 +40,11 @@ rules and non-optional engineering invariants apply.
 
 TBD — routes, authentication integration, and upstream contracts require agreement with the
 affected service owners. No API contract is published yet.
+
+Coordinate identity and authentication with Iran (M2), and agent invocation, responses, and errors
+with Miqueias and Yuri (M3). Miqueias owns the write agent (`POST`, `PUT`, `DELETE`), its guardrails,
+the database query tool, and API-triggered execution. Yuri owns the read agent (`GET`), its guardrails,
+and RAG. These responsibilities do not yet define separate agent services or API paths.
 
 The implementation must provide a dependency-free `GET /health`, a Dockerfile, an example environment
 file, and an OpenAPI contract before it is integrated into the parent's Docker Compose stack.
