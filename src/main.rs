@@ -1,9 +1,14 @@
+mod auth;
 mod config;
 mod controllers;
 
 use std::io;
 
-use actix_web::{App, HttpServer, middleware::Logger};
+use actix_web::{
+    App, HttpServer,
+    middleware::{Logger, from_fn},
+    web,
+};
 
 #[actix_web::main]
 async fn main() -> io::Result<()> {
@@ -13,9 +18,18 @@ async fn main() -> io::Result<()> {
         log::error!("Invalid gateway configuration: {error}");
     })?;
 
-    let server = HttpServer::new(|| {
+    let authentication = config::auth_config()
+        .and_then(|config| config.map(auth::Verifier::new).transpose())
+        .inspect_err(|error| log::error!("Invalid authentication configuration: {error}"))?;
+    let authentication = web::Data::new(auth::AuthState(authentication));
+
+    let server = HttpServer::new(move || {
         App::new()
-            .wrap(Logger::new("status=%s bytes=%b duration_ms=%D traceparent=%{traceparent}i"))
+            .app_data(authentication.clone())
+            .wrap(from_fn(auth::authenticate))
+            .wrap(Logger::new(
+                "status=%s bytes=%b duration_ms=%D traceparent=%{traceparent}i",
+            ))
             .service(controllers::health::health)
     })
     .bind(address)
