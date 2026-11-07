@@ -1,7 +1,8 @@
 # Gateway service
 
-Rust + Actix Web gateway for DogMode. The initial server provides `GET /health`; authentication and
-upstream routing will be added after their contracts are agreed with M2/M3.
+Rust + Actix Web gateway for DogMode. Public `GET /health` reports process liveness. Other requests
+require a verified Cognito access token with the administrator-managed `User` group; `/v1/*` forwards
+to Cadastro when configured. Domain services enforce their own permissions and approved-write rules.
 
 ## Run locally
 
@@ -29,7 +30,48 @@ cargo build --locked
 cargo test --locked
 ```
 
-Tests cover the health response, unsupported requests, and address parsing. There is no CI workflow yet.
+Tests generate ephemeral RSA keys in memory and cover signed tokens, expiry/issuer/client/type/group
+checks, key rotation/outages, header spoofing, bounded forwarding, health and configuration.
+There is no CI workflow yet.
+
+## Authentication and forwarding
+
+Set both `COGNITO_ISSUER` (the pool issuer output) and `COGNITO_APP_CLIENT_ID` to enable authentication.
+Leave both empty for health-only development: non-health requests return 503. A partial or malformed
+configuration fails startup. Startup/health never fetch Cognito keys.
+
+Only RS256 access tokens from that issuer/client with group `User` are accepted. ID tokens,
+resource-bound audiences, expired/future tokens and caller-provided key URLs are rejected. JWKS is
+cached for an hour with a 30-second refresh cooldown, a 64 KiB limit and a 3-second request timeout.
+Responses are generic 401/403/503; request tokens and query strings are not logged by gateway code.
+
+Set `CADASTRO_SERVICE_URL` to the internal HTTP(S) origin and `INTERNAL_SERVICE_TOKEN` to the same
+secret configured in Cadastro. With a blank URL, forwarding remains disabled even if a shared token
+exists. An enabled origin requires a valid token. Requests are limited to 1 MiB, responses to 2 MiB,
+and upstream calls to 30 seconds. Redirects are never followed. Browser identity headers are discarded;
+only verified `sub`, internal role `cadastrista` (User), and the server-side token establish identity.
+Only Content-Type, Accept, Idempotency-Key and supplied traceparent are forwarded from the caller.
+Cookies and Authorization are not forwarded. Human access to `/v1/eventos` is forbidden.
+
+The sole human role is User. The legacy internal spelling `cadastrista` preserves Cadastro's analyst
+capabilities; `solicitante` is no longer an auth role. Original authorship checks and the technical
+`servico` identity remain separate. No frontend CORS origins are guessed or allowed globally.
+
+To verify real Cognito tokens against a disposable Cadastro instance after building:
+
+```bash
+python3 scripts/verify_cognito.py --profile PROFILE --expected-account ACCOUNT --pool-id POOL --cadastro-url URL
+```
+
+Set `INTERNAL_SERVICE_TOKEN` in the process environment first. The check requires the AWS CLI and
+Cognito permissions, suppresses email, and creates then deletes a temporary non-OAuth client and a
+synthetic user. Credentials/tokens are not printed; CLI request files are temporary and owner-only.
+It does not create or modify materials. Do not run database fixture tests against a real database.
+
+Browser code/PKCE, real callback/logout URLs, CORS origins and actual-user enrollment remain debt.
+Offline JWT verification continues accepting an issued access token until expiry (plus 30 seconds of
+clock tolerance), even after group removal or logout. The planned web client uses 15-minute access
+tokens. Unknown signing keys can take up to 30 seconds to become usable after rotation.
 
 ## Docker
 
@@ -44,7 +86,8 @@ Or, from the parent DogMode repository:
 docker compose up --build
 ```
 
-The container runs as UID/GID 10001, listens on `0.0.0.0:8080`, and requires no external service.
+The container runs as UID/GID 10001, listens on `0.0.0.0:8080`, and includes trusted CA certificates.
+Only health works without authentication settings; authenticated requests require Cognito signing keys.
 Compose publishes it only on host loopback, on port 8080 by default. If that port is occupied, run
 `GATEWAY_PORT=18080 docker compose up --build` and use `http://127.0.0.1:18080/health`.
 `GATEWAY_PORT` belongs to the parent's Compose configuration; `GATEWAY_BIND_ADDR` configures native runs.
