@@ -17,39 +17,46 @@ M1 coordinates communication between services. Iran (M2) owns Auth and CI/CD; in
 authentication contract at the gateway. The engineering pair helps each other with architecture
 and software engineering.
 
-The Actix server currently exposes only public `GET /health`. Authentication and upstream forwarding
-await agreed contracts with M2/M3; no business route is installed.
+The Actix server exposes public `GET /health` and authenticates all other requests against Cognito.
+Authenticated `/v1/*` requests forward to Cadastro when configured. The only human role is User,
+mapped from signed group `User` to Cadastro's internal `cadastrista` value. Machine identities remain
+separate. Frontend URLs, browser login and enrollment are pending; domain services retain authorization.
 
 ## Stack
 
-Rust (edition 2024), Actix Web 4, Cargo, Serde, and `log`/`env_logger`.
+Rust (edition 2024), Actix Web 4, Cargo, Serde, jsonwebtoken (AWS-LC), reqwest (Rustls), and `log`/`env_logger`.
 Use Rust 1.97.0, matching the Docker build. Exact dependency resolutions are in `Cargo.lock`.
 
 ## Commands
 
 - Build: `cargo build --locked`.
 - Run: `cargo run --locked` (defaults to `127.0.0.1:8080`).
-- Test: `cargo test --locked` (health/routing and configuration tests).
+- Test: `cargo test --locked` (authentication, JWKS, forwarding, health and configuration).
+- Live identity smoke: `python3 scripts/verify_cognito.py --help` (AWS CLI; disposable test user/client).
 - Container: `docker build -t dogmode-gateway .`; `docker run --rm -p 127.0.0.1:8080:8080 dogmode-gateway`.
 - Integration from the parent repository: `docker compose up --build`.
 - Lint: TBD — no project lint configuration is defined yet.
 
 ## Layout and configuration
 
-`src/main.rs` starts the server and logging; `src/config.rs` parses environment configuration;
-`src/controllers/health.rs` owns the health response. Add service-layer modules when they have work
-to perform. There is no database or repository layer.
+`src/main.rs` wires the server; `config.rs` parses listener/Cognito settings; `auth.rs` verifies tokens
+and owns the JWKS cache; `proxy.rs` forwards authenticated calls; `controllers/health.rs` owns liveness.
+There is no database or repository layer.
 
 | Variable | Default | Meaning |
 |---|---|---|
 | `GATEWAY_BIND_ADDR` | `127.0.0.1:8080` | IPv4 or bracketed IPv6 socket address; invalid values fail startup |
 | `RUST_LOG` | `info` | Log filter used by `env_logger` |
+| `COGNITO_ISSUER` | empty | Cognito HTTPS pool issuer; set together with app client ID |
+| `COGNITO_APP_CLIENT_ID` | empty | Allowed access-token client_id; set together with issuer |
+| `CADASTRO_SERVICE_URL` | empty | Trusted Cadastro HTTP(S) origin; empty disables forwarding |
+| `INTERNAL_SERVICE_TOKEN` | empty | Server-side shared secret, required when forwarding is enabled |
 
 `.env.example` documents the variables; the application does not load dotenv files. Docker/Compose
 set the bind address to `0.0.0.0:8080`. Parent Compose publishes on host loopback using `GATEWAY_PORT`
 (default 8080); this variable belongs to Compose, not the Rust process. Access logs include status,
 size, duration, and incoming `traceparent`, not URLs, query strings, authorization headers, or bodies.
-Trace generation and outbound propagation belong with the future authenticated forwarding path.
+Supplied traceparent is forwarded; generation when absent remains pending.
 
 ## Conventions
 
@@ -58,9 +65,10 @@ rules and non-optional engineering invariants apply.
 
 ## Contracts
 
-The current API contract is [`openapi.json`](openapi.json): public `GET /health` returns
-`200 application/json` with `{"status":"ok"}`. This is liveness, not readiness of other services.
-Authentication integration and upstream contracts still require agreement with the affected owners.
+The API contract is [`openapi.json`](openapi.json). Public `GET /health` returns
+`200 application/json` with `{"status":"ok"}` and has no dependency. Other paths require Cognito access
+tokens and group User. `/v1/*` forwards with trusted identity; operation contracts belong to Cadastro.
+The parent `contracts/identity.md` documents User and technical identities, failure behavior and limits.
 
 Coordinate identity and authentication with Iran (M2), and agent invocation, responses, and errors
 with Miqueias and Yuri (M3). Miqueias owns the write agent (`POST`, `PUT`, `DELETE`), its guardrails,
@@ -68,7 +76,8 @@ the database query tool, and API-triggered execution. Yuri owns the read agent (
 and RAG. These responsibilities do not yet define separate agent services or API paths.
 
 The service ships a dependency-free health endpoint, Dockerfile, example environment file, and OpenAPI
-contract. The parent Compose stack currently starts only the gateway; no broker has been selected.
+contract. Parent Compose injects Cognito/forwarding settings and includes Cadastro, worker and PostgreSQL.
+No broker has been selected. Frontend login/CORS, real browser URLs and enrollment remain pending.
 
 ## Data
 

@@ -3,7 +3,7 @@
   "info": {
     "title": "DogMode Gateway",
     "version": "0.1.0",
-    "description": "Initial liveness endpoint. Authentication and upstream routing are not implemented."
+    "description": "Public liveness and Cognito-authenticated forwarding to Cadastro. User is the sole human role. Browser login configuration is pending."
   },
   "paths": {
     "/health": {
@@ -19,17 +19,125 @@
               "application/json": {
                 "schema": {
                   "type": "object",
-                  "required": ["status"],
+                  "required": [
+                    "status"
+                  ],
                   "additionalProperties": false,
                   "properties": {
-                    "status": {"type": "string", "enum": ["ok"]}
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "ok"
+                      ]
+                    }
                   }
                 },
-                "example": {"status": "ok"}
+                "example": {
+                  "status": "ok"
+                }
               }
             }
           }
         }
+      }
+    },
+    "/v1/{path}": {
+      "parameters": [
+        {
+          "name": "path",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "description": "Cadastro v1 path, including nested segments; operation payloads and permissions follow its OpenAPI."
+        }
+      ],
+      "get": {
+        "operationId": "forwardGet",
+        "summary": "Forward an authenticated User request to Cadastro",
+        "description": "Only configured Cadastro origin is used. Incoming identity, internal-token, Authorization and cookies are not forwarded. /v1/eventos and descendants require machine access and are blocked here. Upstream bodies follow Cadastro OpenAPI.",
+        "responses": {
+          "default": {
+            "description": "Cadastro response status/body, or a gateway error described for this path."
+          }
+        }
+      },
+      "post": {
+        "operationId": "forwardPost",
+        "summary": "Forward an authenticated User request to Cadastro",
+        "description": "Only configured Cadastro origin is used. Incoming identity, internal-token, Authorization and cookies are not forwarded. /v1/eventos and descendants require machine access and are blocked here. Upstream bodies follow Cadastro OpenAPI.",
+        "responses": {
+          "default": {
+            "description": "Cadastro response status/body, or a gateway error described for this path."
+          }
+        }
+      },
+      "put": {
+        "operationId": "forwardPut",
+        "summary": "Forward an authenticated User request to Cadastro",
+        "description": "Only configured Cadastro origin is used. Incoming identity, internal-token, Authorization and cookies are not forwarded. /v1/eventos and descendants require machine access and are blocked here. Upstream bodies follow Cadastro OpenAPI.",
+        "responses": {
+          "default": {
+            "description": "Cadastro response status/body, or a gateway error described for this path."
+          }
+        }
+      },
+      "patch": {
+        "operationId": "forwardPatch",
+        "summary": "Forward an authenticated User request to Cadastro",
+        "description": "Only configured Cadastro origin is used. Incoming identity, internal-token, Authorization and cookies are not forwarded. /v1/eventos and descendants require machine access and are blocked here. Upstream bodies follow Cadastro OpenAPI.",
+        "responses": {
+          "default": {
+            "description": "Cadastro response status/body, or a gateway error described for this path."
+          }
+        }
+      },
+      "delete": {
+        "operationId": "forwardDelete",
+        "summary": "Forward an authenticated User request to Cadastro",
+        "description": "Only configured Cadastro origin is used. Incoming identity, internal-token, Authorization and cookies are not forwarded. /v1/eventos and descendants require machine access and are blocked here. Upstream bodies follow Cadastro OpenAPI.",
+        "responses": {
+          "default": {
+            "description": "Cadastro response status/body, or a gateway error described for this path."
+          }
+        }
+      },
+      "head": {
+        "operationId": "forwardHead",
+        "summary": "Forward an authenticated User request to Cadastro",
+        "description": "Only configured Cadastro origin is used. Incoming identity, internal-token, Authorization and cookies are not forwarded. /v1/eventos and descendants require machine access and are blocked here. Upstream bodies follow Cadastro OpenAPI.",
+        "responses": {
+          "default": {
+            "description": "Cadastro response status/body, or a gateway error described for this path."
+          }
+        }
+      },
+      "options": {
+        "operationId": "forwardOptions",
+        "summary": "Forward an authenticated User request to Cadastro",
+        "description": "Only configured Cadastro origin is used. Incoming identity, internal-token, Authorization and cookies are not forwarded. /v1/eventos and descendants require machine access and are blocked here. Upstream bodies follow Cadastro OpenAPI.",
+        "responses": {
+          "default": {
+            "description": "Cadastro response status/body, or a gateway error described for this path."
+          }
+        }
+      },
+      "description": "Authenticated forwarding to the configured Cadastro origin. Requests are limited to 1 MiB; responses to 2 MiB; upstream timeout is 30 seconds. Gateway errors include 401 (invalid token), 403 (User group missing or machine-only path), 413 (request too large), 502 (upstream failure/redirect/size), 503 (unavailable configuration/keys), and 504 (timeout). All upstream operation payloads, statuses and permissions follow Cadastro OpenAPI."
+    }
+  },
+  "security": [
+    {
+      "cognitoAccessToken": []
+    }
+  ],
+  "components": {
+    "securitySchemes": {
+      "cognitoAccessToken": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "JWT",
+        "description": "RS256 Cognito access token from the configured issuer/client_id, with signed group User. ID tokens are rejected."
       }
     }
   }

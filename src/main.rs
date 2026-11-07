@@ -1,9 +1,15 @@
+mod auth;
 mod config;
 mod controllers;
+mod proxy;
 
 use std::io;
 
-use actix_web::{App, HttpServer, middleware::Logger};
+use actix_web::{
+    App, HttpServer,
+    middleware::{Logger, from_fn},
+    web,
+};
 
 #[actix_web::main]
 async fn main() -> io::Result<()> {
@@ -13,10 +19,26 @@ async fn main() -> io::Result<()> {
         log::error!("Invalid gateway configuration: {error}");
     })?;
 
-    let server = HttpServer::new(|| {
+    let authentication = config::auth_config()
+        .and_then(|config| config.map(auth::Verifier::new).transpose())
+        .inspect_err(|error| log::error!("Invalid authentication configuration: {error}"))?;
+    let authentication = web::Data::new(auth::AuthState(authentication));
+    let upstream = web::Data::new(
+        proxy::ProxyState::from_env()
+            .inspect_err(|error| log::error!("Invalid forwarding configuration: {error}"))?,
+    );
+
+    let server = HttpServer::new(move || {
         App::new()
-            .wrap(Logger::new("status=%s bytes=%b duration_ms=%D traceparent=%{traceparent}i"))
+            .app_data(authentication.clone())
+            .app_data(upstream.clone())
+            .app_data(web::PayloadConfig::new(proxy::MAX_REQUEST_BYTES))
+            .wrap(from_fn(auth::authenticate))
+            .wrap(Logger::new(
+                "status=%s bytes=%b duration_ms=%D traceparent=%{traceparent}i",
+            ))
             .service(controllers::health::health)
+            .route("/v1/{tail:.*}", web::to(proxy::forward))
     })
     .bind(address)
     .inspect_err(|error| {
