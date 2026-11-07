@@ -373,3 +373,91 @@ async fn health_stays_public_without_configuration_and_other_requests_fail_close
     .await;
     assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
 }
+
+#[actix_web::test]
+async fn authenticated_forwarding_uses_only_trusted_identity_and_safe_headers() {
+    use crate::proxy::{self, ProxyState};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let data = web::Data::new(calls.clone());
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let backend = HttpServer::new(move || App::new().app_data(data.clone()).route("/v1/pedidos", web::post().to(
+        |req: HttpRequest, body: web::Bytes, calls: web::Data<Arc<AtomicUsize>>| async move {
+            calls.fetch_add(1, Ordering::SeqCst);
+            assert_eq!(req.headers().get("x-internal-token").unwrap(), "fixture-internal-token");
+            assert_eq!(req.headers().get("x-user-id").unwrap(), "verified-user");
+            assert_eq!(req.headers().get("x-user-role").unwrap(), "cadastrista");
+            assert_eq!(req.headers().get("idempotency-key").unwrap(), "fixture-key");
+            assert_eq!(req.headers().get("traceparent").unwrap(), "00-11111111111111111111111111111111-2222222222222222-01");
+            assert!(req.headers().get("authorization").is_none());
+            assert!(req.headers().get("cookie").is_none());
+            assert!(req.headers().get("x-service-name").is_none());
+            assert_eq!(req.query_string(), "scope=fixture");
+            assert_eq!(body.as_ref(), br#"{"texto":"fixture"}"#);
+            HttpResponse::Accepted().insert_header(("x-upstream-secret", "do-not-forward"))
+                .json(json!({"pedido_id": "fixture-request"}))
+        }))).workers(1).disable_signals().listen(listener).unwrap().run();
+    let backend_handle = backend.handle();
+    actix_web::rt::spawn(backend);
+    let (verifier, _, keys_handle) = keys_server().await;
+    let app = test::init_service(
+        App::new()
+            .app_data(web::Data::new(AuthState(Some(verifier))))
+            .app_data(web::Data::new(
+                ProxyState::parse(&format!("http://{address}"), "fixture-internal-token").unwrap(),
+            ))
+            .app_data(web::PayloadConfig::new(proxy::MAX_REQUEST_BYTES))
+            .wrap(from_fn(authenticate))
+            .route("/v1/{tail:.*}", web::to(proxy::forward)),
+    )
+    .await;
+    let valid = token(&claims(), "key1");
+    let request = test::TestRequest::post()
+        .uri("/v1/pedidos?scope=fixture")
+        .insert_header(("authorization", format!("Bearer {valid}")))
+        .insert_header(("x-user-id", "forged"))
+        .insert_header(("x-user-role", "servico"))
+        .insert_header(("x-internal-token", "forged"))
+        .insert_header(("x-service-name", "worker-service"))
+        .insert_header(("cookie", "sensitive=fixture"))
+        .insert_header(("idempotency-key", "fixture-key"))
+        .insert_header((
+            "traceparent",
+            "00-11111111111111111111111111111111-2222222222222222-01",
+        ))
+        .insert_header(("content-type", "application/json"))
+        .set_payload(br#"{"texto":"fixture"}"#.as_slice())
+        .to_request();
+    let response = test::call_service(&app, request).await;
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+    assert_eq!(response.headers().get("cache-control").unwrap(), "no-store");
+    assert!(response.headers().get("x-upstream-secret").is_none());
+    assert_eq!(
+        test::read_body_json::<Value, _>(response).await["pedido_id"],
+        "fixture-request"
+    );
+    let response = test::call_service(
+        &app,
+        test::TestRequest::get()
+            .uri("/v1/eventos")
+            .insert_header(("authorization", format!("Bearer {valid}")))
+            .to_request(),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    let response = test::call_service(
+        &app,
+        test::TestRequest::post()
+            .uri("/v1/pedidos")
+            .insert_header(("authorization", format!("Bearer {valid}")))
+            .set_payload(vec![b'x'; proxy::MAX_REQUEST_BYTES + 1])
+            .to_request(),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    backend_handle.stop(true).await;
+    keys_handle.stop(true).await;
+}
