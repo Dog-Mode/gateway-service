@@ -2,6 +2,7 @@ mod auth;
 mod config;
 mod controllers;
 mod proxy;
+mod users;
 
 use std::io;
 
@@ -19,19 +20,32 @@ async fn main() -> io::Result<()> {
         log::error!("Invalid gateway configuration: {error}");
     })?;
 
+    let users = users::UserStore::from_env()?;
     let authentication = config::auth_config()
-        .and_then(|config| config.map(auth::Verifier::new).transpose())
+        .and_then(|config| config.map(|config| {
+            let profile_url = if users.is_some() {
+                Some(config::userinfo_url(&config::optional_env("COGNITO_LOGIN_URL")?, &config.issuer)?)
+            } else { None };
+            let mut verifier = auth::Verifier::new(config)?;
+            verifier.userinfo_url = profile_url;
+            Ok::<_, io::Error>(verifier)
+        }).transpose())
         .inspect_err(|error| log::error!("Invalid authentication configuration: {error}"))?;
     let authentication = web::Data::new(auth::AuthState(authentication));
     let upstream = web::Data::new(
         proxy::ProxyState::from_env()
             .inspect_err(|error| log::error!("Invalid forwarding configuration: {error}"))?,
     );
+    let saneamento = web::Data::new(proxy::SaneamentoState::from_env()?);
+
+    let users = web::Data::new(users::UserStoreState(users));
 
     let server = HttpServer::new(move || {
         App::new()
             .app_data(authentication.clone())
             .app_data(upstream.clone())
+            .app_data(saneamento.clone())
+            .app_data(users.clone())
             .app_data(web::PayloadConfig::new(proxy::MAX_REQUEST_BYTES))
             .wrap(from_fn(auth::authenticate))
             .wrap(Logger::new(
@@ -39,6 +53,11 @@ async fn main() -> io::Result<()> {
             ))
             .service(controllers::health::health)
             .route("/v1/{tail:.*}", web::to(proxy::forward))
+            .service(
+                web::resource("/saneamento/api/{tail:.*}")
+                    .app_data(web::PayloadConfig::new(proxy::MAX_UPLOAD_BYTES))
+                    .route(web::to(proxy::forward_saneamento)),
+            )
     })
     .bind(address)
     .inspect_err(|error| {

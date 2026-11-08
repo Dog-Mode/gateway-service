@@ -3,7 +3,7 @@
   "info": {
     "title": "DogMode Gateway",
     "version": "0.1.0",
-    "description": "Public liveness and Cognito-authenticated forwarding to Cadastro. User is the sole human role. Browser login configuration is pending."
+    "description": "Public liveness and Cognito-authenticated forwarding to Cadastro and Saneamento."
   },
   "paths": {
     "/health": {
@@ -11,7 +11,9 @@
         "operationId": "getHealth",
         "summary": "Check gateway process liveness",
         "description": "Does not check authentication, worker, database, or broker availability.",
-        "security": [],
+        "security": [
+
+        ],
         "responses": {
           "200": {
             "description": "Gateway is running",
@@ -124,11 +126,42 @@
         }
       },
       "description": "Authenticated forwarding to the configured Cadastro origin. Requests are limited to 1 MiB; responses to 2 MiB; upstream timeout is 30 seconds. Gateway errors include 401 (invalid token), 403 (User group missing or machine-only path), 413 (request too large), 502 (upstream failure/redirect/size), 503 (unavailable configuration/keys), and 504 (timeout). All upstream operation payloads, statuses and permissions follow Cadastro OpenAPI."
+    },
+    "/saneamento/api/{path}": {
+      "parameters": [
+        {
+          "name": "path",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "description": "Allowlisted Saneamento API routes: GET saude; POST arquivos; GET/POST saneamentos; GET saneamentos/{id}, eventos and four output files. Requests <=51 MiB, responses <=64 MiB, timeout 120 seconds. Internal credentials and verified User identity replace caller identity. Service payloads are preserved.",
+      "get": {
+        "operationId": "readSaneamento",
+        "responses": {
+          "default": {
+            "description": "Service response or gateway error"
+          }
+        }
+      },
+      "post": {
+        "operationId": "writeSaneamento",
+        "responses": {
+          "default": {
+            "description": "Service response or gateway error"
+          }
+        }
+      }
     }
   },
   "security": [
     {
-      "cognitoAccessToken": []
+      "cognitoAccessToken": [
+
+      ]
     }
   ],
   "components": {

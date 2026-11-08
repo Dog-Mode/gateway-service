@@ -130,3 +130,42 @@ Stop with `docker compose down`.
 
 See [openapi.json](openapi.json) for the API and [AGENTS.md](AGENTS.md) for ownership and implementation
 notes. Health indicates that this process is running; it does not check Auth or worker availability.
+
+## Saneamento integration
+
+Set `SANEAMENTO_SERVICE_URL` to the internal service origin and `INTERNAL_SERVICE_TOKEN` to the
+same server-side secret configured there. Authenticated User calls to `/saneamento/api/*` preserve
+Saneamento's `/api/*` payloads and only allow health/status, upload, job creation, events and the four
+output filenames. Requests allow 51 MiB including multipart overhead; responses allow 64 MiB and
+calls time out after 120 seconds. Cadastro retains its 1 MiB/2 MiB/30-second limits.
+The gateway replaces caller identity with the verified subject and `cadastrista` role. Incoming
+internal credentials, cookies and bearer tokens never reach the domain service. The frontend uses
+its existing `GATEWAY_URL` for both services. Browser login remains task #71.
+
+
+## Authenticated application users (prepared for RDS)
+
+Cognito remains the login and group authority. When both `GATEWAY_USERS_DATABASE_URL` and
+`GATEWAY_USERS_CA_FILE` are configured, configure the trusted managed `COGNITO_LOGIN_URL` too. The gateway retrieves Cognito userInfo, binds its subject to the verified access token, and upserts name/email into `gateway.application_users` after
+validating the access token and User group, before forwarding a protected request. Keys are the
+verified issuer and subject; timestamps come from PostgreSQL. Repeated/concurrent calls keep one row.
+No browser-supplied user identity, password, bearer token or refresh token is stored.
+
+Use the user-only database and scoped runtime role provisioned by the infrastructure workflow.
+A separate owner applies `migrations/001_application_users.sql`; runtime does not create schemas or
+run migrations. Grant schema USAGE, table SELECT/INSERT, and UPDATE(last_seen_at) only. Never grant
+the runtime role table ownership, DELETE, arbitrary UPDATE, DDL or role management.
+
+URLs must include username/password, host and database, without query or fragment. The driver always
+requires hostname/certificate verification using the supplied CA bundle. The image contains the
+public AWS RDS root bundle at `/app/rds-ca-bundle.crt`. Inject the URL from Secrets Manager, rather
+than a plaintext environment value in a deployed task definition. Pool maximum5; acquisition/total
+query bounds3s. A failed configured registry returns503 before a domain operation; health is public
+and independent. Both settings empty retain standalone development without a database.
+
+Verification:19 ordinary gateway tests pass. Two explicitly opt-in tests passed against disposable
+PostgreSQL/TLS with a restricted role: concurrent upserts, auth rejection without insertion, stored
+identity, unavailable-store503 before handler execution, health after database failure, rejected
+DELETE/identity UPDATE/DDL, wrongCA and wronghostname rejection. These are not live RDS checks.
+Run these with `cargo test --locked -- --ignored`, supplying `GATEWAY_USERS_TEST_URL`,
+`GATEWAY_USERS_TEST_CA` and `GATEWAY_USERS_TEST_BAD_HOST` only for a disposable database.
