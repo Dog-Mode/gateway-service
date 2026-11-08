@@ -1,5 +1,14 @@
 # Gateway service
 
+## Integrated runtime handoff
+
+Authenticated /api/saneamento/* forwards to SANEAMENTO_SERVICE_URL as /api/* with trusted internal
+identity. Upload/response bounds are 64 MiB on that scope; Cadastro retains its smaller limits.
+Presigned 307 redirects are accepted only for HTTPS amazonaws.com destinations. Internal services
+must remain private. Cognito behavior and the User group requirement stay enforced by the gateway.
+The test-only local OIDC endpoint is compiled exclusively inside cfg(test); it is not a runtime
+auth bypass. Deployment handoff and verification limits: parent docs/deploy/REPASSE-MATHEUS.md.
+
 ## Owner
 
 Matheus (@matheusluciano99). The owner chooses the stack and service conventions.

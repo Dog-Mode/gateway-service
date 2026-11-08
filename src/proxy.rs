@@ -8,6 +8,17 @@ const MAX_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_REQUEST_BYTES: usize = 1024 * 1024;
 
 pub struct ProxyState(Option<Proxy>);
+pub struct SaneamentoState(pub ProxyState);
+pub const MAX_SANEAMENTO_BYTES: usize = 64 * 1024 * 1024;
+
+impl SaneamentoState {
+    pub fn from_env() -> io::Result<Self> {
+        Ok(Self(ProxyState::parse(
+            &optional_env("SANEAMENTO_SERVICE_URL")?,
+            &optional_env("INTERNAL_SERVICE_TOKEN")?,
+        )?))
+    }
+}
 
 struct Proxy {
     base: reqwest::Url,
@@ -65,6 +76,23 @@ pub async fn forward(
     body: web::Bytes,
     state: web::Data<ProxyState>,
 ) -> HttpResponse {
+    forward_to(req, body, &state, false).await
+}
+
+pub async fn forward_saneamento(
+    req: HttpRequest,
+    body: web::Bytes,
+    state: web::Data<SaneamentoState>,
+) -> HttpResponse {
+    forward_to(req, body, &state.0, true).await
+}
+
+async fn forward_to(
+    req: HttpRequest,
+    body: web::Bytes,
+    state: &ProxyState,
+    saneamento: bool,
+) -> HttpResponse {
     let subject = match req.extensions().get::<VerifiedIdentity>() {
         Some(identity) => identity.subject.clone(),
         None => return failure(StatusCode::UNAUTHORIZED, "authentication_required"),
@@ -76,9 +104,20 @@ pub async fn forward(
         return failure(StatusCode::SERVICE_UNAVAILABLE, "upstream_not_configured");
     };
     let mut url = proxy.base.clone();
-    url.set_path(req.uri().path());
+    let path = if saneamento {
+        match req.path().strip_prefix("/api/saneamento/") {
+            Some(tail) if !tail.is_empty() => format!("/api/{tail}"),
+            _ => return failure(StatusCode::BAD_REQUEST, "invalid_upstream_path"),
+        }
+    } else {
+        req.uri().path().to_owned()
+    };
+    url.set_path(&path);
     url.set_query(req.uri().query());
-    if !url.path().starts_with("/v1/") {
+    if !url
+        .path()
+        .starts_with(if saneamento { "/api/" } else { "/v1/" })
+    {
         return failure(StatusCode::BAD_REQUEST, "invalid_upstream_path");
     }
     let method = match reqwest::Method::from_bytes(req.method().as_str().as_bytes()) {
@@ -100,7 +139,18 @@ pub async fn forward(
         }
     }
     match request.send().await {
-        Ok(response) => read_response(response).await,
+        Ok(response) => {
+            read_response(
+                response,
+                if saneamento {
+                    MAX_SANEAMENTO_BYTES
+                } else {
+                    MAX_RESPONSE_BYTES
+                },
+                saneamento,
+            )
+            .await
+        }
         Err(error) => failure(
             if error.is_timeout() {
                 StatusCode::GATEWAY_TIMEOUT
@@ -112,11 +162,37 @@ pub async fn forward(
     }
 }
 
-async fn read_response(mut response: reqwest::Response) -> HttpResponse {
+async fn read_response(
+    mut response: reqwest::Response,
+    limit: usize,
+    saneamento: bool,
+) -> HttpResponse {
+    if saneamento && response.status() == reqwest::StatusCode::TEMPORARY_REDIRECT {
+        let location = response
+            .headers()
+            .get("location")
+            .and_then(|v| v.to_str().ok());
+        if let Some(location) = location {
+            if let Ok(url) = reqwest::Url::parse(location) {
+                if url.scheme() == "https"
+                    && url
+                        .host_str()
+                        .is_some_and(|h| h.ends_with(".amazonaws.com"))
+                    && url.username().is_empty()
+                    && url.password().is_none()
+                {
+                    return HttpResponse::TemporaryRedirect()
+                        .insert_header(("location", location))
+                        .insert_header(("cache-control", "no-store"))
+                        .finish();
+                }
+            }
+        }
+    }
     if response.status().is_redirection()
         || response
             .content_length()
-            .is_some_and(|size| size > MAX_RESPONSE_BYTES as u64)
+            .is_some_and(|size| size > limit as u64)
     {
         return failure(StatusCode::BAD_GATEWAY, "invalid_upstream_response");
     }
@@ -131,9 +207,7 @@ async fn read_response(mut response: reqwest::Response) -> HttpResponse {
     let mut body = Vec::new();
     loop {
         match response.chunk().await {
-            Ok(Some(chunk)) if body.len() + chunk.len() <= MAX_RESPONSE_BYTES => {
-                body.extend_from_slice(&chunk)
-            }
+            Ok(Some(chunk)) if body.len() + chunk.len() <= limit => body.extend_from_slice(&chunk),
             Ok(None) => return outgoing.body(body),
             Ok(Some(_)) => return failure(StatusCode::BAD_GATEWAY, "upstream_response_too_large"),
             Err(error) => {

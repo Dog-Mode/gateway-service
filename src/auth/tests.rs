@@ -19,6 +19,70 @@ use super::*;
 
 const ISSUER: &str = "https://cognito-idp.us-east-1.amazonaws.com/us-east-1_test";
 
+#[actix_web::test]
+async fn saneamento_is_authenticated_and_forwards_only_trusted_identity() {
+    let (verifier, _, keys_handle) = keys_server().await;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = HttpServer::new(|| {
+        App::new().default_service(web::to(|request: HttpRequest| async move {
+            HttpResponse::Ok().json(json!({"path":request.path(),
+            "user":request.headers().get("x-user-id").unwrap().to_str().unwrap(),
+            "role":request.headers().get("x-user-role").unwrap().to_str().unwrap(),
+            "internal":request.headers().get("x-internal-token").unwrap().to_str().unwrap(),
+            "bearer":request.headers().contains_key("authorization")}))
+        }))
+    })
+    .workers(1)
+    .disable_signals()
+    .listen(listener)
+    .unwrap()
+    .run();
+    let handle = server.handle();
+    actix_web::rt::spawn(server);
+    let app = test::init_service(
+        App::new()
+            .app_data(web::Data::new(AuthState(Some(verifier))))
+            .app_data(web::Data::new(crate::proxy::SaneamentoState(
+                crate::proxy::ProxyState::parse(&format!("http://{address}"), "test-internal")
+                    .unwrap(),
+            )))
+            .wrap(from_fn(authenticate))
+            .route(
+                "/api/saneamento/{tail:.*}",
+                web::to(crate::proxy::forward_saneamento),
+            ),
+    )
+    .await;
+    let anonymous = test::call_service(
+        &app,
+        test::TestRequest::get()
+            .uri("/api/saneamento/saude")
+            .to_request(),
+    )
+    .await;
+    assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
+    let signed = token(&claims(), "key1");
+    let response = test::call_service(
+        &app,
+        test::TestRequest::get()
+            .uri("/api/saneamento/saude")
+            .insert_header(("authorization", format!("Bearer {signed}")))
+            .insert_header(("x-user-id", "spoofed"))
+            .insert_header(("x-internal-token", "spoofed"))
+            .to_request(),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body: Value = test::read_body_json(response).await;
+    assert_eq!(
+        body,
+        json!({"path":"/api/saude","user":"verified-user","role":"cadastrista","internal":"test-internal","bearer":false})
+    );
+    handle.stop(true).await;
+    keys_handle.stop(true).await;
+}
+
 fn signing_key() -> &'static KeyPair {
     static KEY: OnceLock<KeyPair> = OnceLock::new();
     KEY.get_or_init(|| KeyPair::generate(KeySize::Rsa2048).unwrap())
@@ -83,7 +147,17 @@ async fn keys_server() -> (Verifier, Arc<StdMutex<Mock>>, ServerHandle) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     let server = HttpServer::new(move || {
-        App::new().app_data(data.clone()).route(
+        App::new().app_data(data.clone())
+        .route("/test-tokens", web::get().to(|query: web::Query<std::collections::HashMap<String, String>>| async move {
+            let nonce = query.get("nonce").cloned().unwrap_or_default();
+            if nonce.len() > 128 { return HttpResponse::BadRequest().finish(); }
+            let access = claims();
+            let mut id = access.clone();
+            id["token_use"] = json!("id"); id["aud"] = json!("client123"); id["nonce"] = json!(nonce);
+            HttpResponse::Ok().json(json!({"token_type":"Bearer", "access_token":token(&access,"key1"),
+                "id_token":token(&id,"key1"), "refresh_token":"disposable-test-refresh", "expires_in":900}))
+        }))
+        .route(
             "/keys",
             web::get().to(|data: web::Data<Arc<StdMutex<Mock>>>| async move {
                 let (status, body, delay) = {
@@ -132,6 +206,7 @@ async fn browser_integration_gateway() {
         .parse()
         .unwrap();
     let (verifier, _, keys_handle) = keys_server().await;
+    let browser_jwks_url = verifier.jwks_url.clone();
     let auth = web::Data::new(AuthState(Some(verifier)));
     let proxy = web::Data::new(
         crate::proxy::ProxyState::parse(&upstream, "browser-integration-internal-token").unwrap(),
@@ -168,6 +243,8 @@ async fn browser_integration_gateway() {
         directory.join("gateway.json"),
         serde_json::to_vec(&json!({
             "gateway": format!("http://{actual}"), "token": token(&identity, "key1"),
+            "jwks_url": browser_jwks_url,
+            "tokens_url": browser_jwks_url.replace("/keys", "/test-tokens"),
             "kind": "cfg(test) gateway with real signature/group checks; not Cognito login"
         }))
         .unwrap(),
