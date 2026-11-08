@@ -461,3 +461,55 @@ async fn authenticated_forwarding_uses_only_trusted_identity_and_safe_headers() 
     backend_handle.stop(true).await;
     keys_handle.stop(true).await;
 }
+
+#[actix_web::test]
+#[ignore = "requires disposable PostgreSQL with TLS and scoped gateway_app role"]
+async fn registry_records_only_authorized_users_and_blocks_operations_when_unavailable() {
+    use std::{str::FromStr, sync::atomic::{AtomicUsize, Ordering}};
+    use sqlx::{PgPool, postgres::{PgConnectOptions, PgSslMode}};
+    use crate::users::{UserStore, UserStoreState};
+
+    let url = std::env::var("GATEWAY_USERS_TEST_URL").unwrap();
+    let ca = std::env::var("GATEWAY_USERS_TEST_CA").unwrap();
+    let pool = PgPool::connect_with(PgConnectOptions::from_str(&url).unwrap()
+        .ssl_mode(PgSslMode::VerifyFull).ssl_root_cert(ca)).await.unwrap();
+    let (verifier, _, handle) = keys_server().await;
+    let calls = web::Data::new(AtomicUsize::new(0));
+    let app = test::init_service(App::new()
+        .app_data(web::Data::new(AuthState(Some(verifier))))
+        .app_data(web::Data::new(UserStoreState(Some(UserStore { pool: pool.clone() }))))
+        .app_data(calls.clone())
+        .wrap(from_fn(authenticate))
+        .service(crate::controllers::health::health)
+        .route("/protected", web::get().to(|calls: web::Data<AtomicUsize>| async move {
+            calls.fetch_add(1, Ordering::SeqCst);
+            HttpResponse::Ok().finish()
+        }))).await;
+    let mut denied = claims();
+    denied["sub"] = json!("forbidden-registry-user");
+    denied["cognito:groups"] = json!([]);
+    let forbidden = token(&denied, "key1");
+    assert_eq!(test::call_service(&app, test::TestRequest::get().uri("/protected")
+        .insert_header(("authorization", format!("Bearer {forbidden}"))).to_request())
+        .await.status(), StatusCode::FORBIDDEN);
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM gateway.application_users WHERE cognito_subject = 'forbidden-registry-user'")
+        .fetch_one(&pool).await.unwrap();
+    assert_eq!(count, 0);
+    let mut allowed = claims();
+    allowed["sub"] = json!("middleware-registry-user");
+    let valid = token(&allowed, "key1");
+    let authorized = || test::TestRequest::get().uri("/protected")
+        .insert_header(("authorization", format!("Bearer {valid}"))).to_request();
+    assert_eq!(test::call_service(&app, authorized()).await.status(), StatusCode::OK);
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM gateway.application_users WHERE cognito_issuer = $1 AND cognito_subject = 'middleware-registry-user'")
+        .bind(ISSUER).fetch_one(&pool).await.unwrap();
+    assert_eq!(count, 1);
+    pool.close().await;
+    assert_eq!(test::call_service(&app, authorized()).await.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(test::call_service(&app, test::TestRequest::get().uri("/protected").to_request())
+        .await.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(test::call_service(&app, test::TestRequest::get().uri("/health").to_request())
+        .await.status(), StatusCode::OK);
+    handle.stop(true).await;
+}

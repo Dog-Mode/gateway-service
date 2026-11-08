@@ -233,6 +233,19 @@ pub async fn authenticate(
     };
     match result {
         Ok(identity) => {
+            if let Some(store) = req.app_data::<web::Data<crate::users::UserStoreState>>()
+                .and_then(|state| state.0.as_ref())
+            {
+                let issuer = &verifier.expect("verified identity has issuer").config.issuer;
+                if store.record(issuer, &identity.subject).await.is_err() {
+                    return Ok(req.into_response(HttpResponse::ServiceUnavailable()
+                        .insert_header((header::CACHE_CONTROL, "no-store"))
+                        .json(serde_json::json!({"error": {
+                            "code": "user_store_unavailable", "message": "User registry unavailable"
+                        }})))
+                        .map_into_right_body());
+                }
+            }
             req.headers_mut().insert(
                 header::HeaderName::from_static("x-user-id"),
                 header::HeaderValue::from_str(&identity.subject).expect("validated subject"),

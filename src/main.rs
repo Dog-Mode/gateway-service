@@ -2,6 +2,7 @@ mod auth;
 mod config;
 mod controllers;
 mod proxy;
+mod users;
 
 use std::io;
 
@@ -29,11 +30,14 @@ async fn main() -> io::Result<()> {
     );
     let saneamento = web::Data::new(proxy::SaneamentoState::from_env()?);
 
+    let users = web::Data::new(users::UserStoreState(users::UserStore::from_env()?));
+
     let server = HttpServer::new(move || {
         App::new()
             .app_data(authentication.clone())
             .app_data(upstream.clone())
             .app_data(saneamento.clone())
+            .app_data(users.clone())
             .app_data(web::PayloadConfig::new(proxy::MAX_REQUEST_BYTES))
             .wrap(from_fn(auth::authenticate))
             .wrap(Logger::new(

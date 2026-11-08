@@ -42,7 +42,7 @@ Use Rust 1.97.0, matching the Docker build. Exact dependency resolutions are in 
 
 `src/main.rs` wires the server; `config.rs` parses listener/Cognito settings; `auth.rs` verifies tokens
 and owns the JWKS cache; `proxy.rs` forwards authenticated calls; `controllers/health.rs` owns liveness.
-There is no database or repository layer.
+`users.rs` owns the optional PostgreSQL application-user registry.
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -52,6 +52,8 @@ There is no database or repository layer.
 | `COGNITO_APP_CLIENT_ID` | empty | Allowed access-token client_id; set together with issuer |
 | `CADASTRO_SERVICE_URL` | empty | Trusted Cadastro HTTP(S) origin; empty disables forwarding |
 | `INTERNAL_SERVICE_TOKEN` | empty | Server-side shared secret, required when forwarding is enabled |
+| `GATEWAY_USERS_DATABASE_URL` | empty | Scoped PostgreSQL URL from Secrets Manager; configure with CA file |
+| `GATEWAY_USERS_CA_FILE` | empty | Trusted root bundle path; production image provides `/app/rds-ca-bundle.crt` |
 
 `.env.example` documents the variables; the application does not load dotenv files. Docker/Compose
 set the bind address to `0.0.0.0:8080`. Parent Compose publishes on host loopback using `GATEWAY_PORT`
@@ -82,8 +84,23 @@ No broker has been selected. Frontend login/CORS, real browser URLs and enrollme
 
 ## Data
 
-No persistent store in this bootstrap. Future persistence requirements are TBD. Never access another
-service's database.
+The gateway owns only its application-user registry in RDS. `gateway.application_users` stores
+verified Cognito issuer/subject and database-generated creation/last-seen timestamps. Cognito remains
+the authentication/role authority. Material/PDM data stay in S3 through their owning services.
+Never access another service's store. No passwords or bearer/refresh tokens enter this table.
+
+`GATEWAY_USERS_DATABASE_URL` and `GATEWAY_USERS_CA_FILE` enable the registry together. A configured
+registry records the User only after full JWT/group validation and before forwarding. SQL/connection
+failure returns503 and blocks the domain operation; health stays independent. Empty settings preserve
+standalone development. URL query/fragment overrides are rejected; TLS requires full certificate and
+hostname verification. The production image provides `/app/rds-ca-bundle.crt`.
+
+Apply `migrations/001_application_users.sql` with the dedicated owner before enabling runtime access.
+The runtime role gets schema USAGE, table SELECT/INSERT, and UPDATE(last_seen_at) only; it must not
+own the schema/table or hold DELETE/DDL/role-management privileges. Runtime never runs migrations.
+Pool maximum5, acquisition and total query bounds3s; repeated/concurrent calls upsert one identity.
+The database is optional locally but required by the integrated cloud configuration. AWS user-schema
+bootstrap, scoped secret injection and actual RDS identity flow remain part of parent#78.
 
 ## Saneamento routing
 `SANEAMENTO_SERVICE_URL` configures a second trusted origin. `/saneamento/api/*` allows only the
