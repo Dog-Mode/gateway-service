@@ -13,6 +13,24 @@ pub struct UserStore {
     pub(crate) pool: PgPool,
 }
 
+#[derive(serde::Deserialize)]
+pub struct UserProfile {
+    pub sub: String,
+    pub name: Option<String>,
+    pub email: String,
+}
+
+impl UserProfile {
+    pub fn validate(&self, subject: &str) -> Result<(), ()> {
+        if self.sub != subject || self.email.is_empty() || self.email.len() > 320
+            || !self.email.contains('@') || self.email.chars().any(char::is_control)
+            || self.name.as_ref().is_some_and(|name| name.trim().is_empty()
+                || name.len() > 1024 || name.chars().any(char::is_control))
+        { return Err(()); }
+        Ok(())
+    }
+}
+
 fn connection_options(url: &str, ca_file: &str) -> io::Result<Option<PgConnectOptions>> {
     if url.is_empty() && ca_file.is_empty() {
         return Ok(None);
@@ -50,12 +68,16 @@ impl UserStore {
         }))
     }
 
-    pub async fn record(&self, issuer: &str, subject: &str) -> Result<(), ()> {
+    pub async fn record(&self, issuer: &str, subject: &str, profile: &UserProfile) -> Result<(), ()> {
+        profile.validate(subject)?;
         let query = sqlx::query(
-            "INSERT INTO gateway.application_users (cognito_issuer, cognito_subject) VALUES ($1, $2) \
-             ON CONFLICT (cognito_issuer, cognito_subject) DO UPDATE SET last_seen_at = CURRENT_TIMESTAMP")
+            "INSERT INTO gateway.application_users (cognito_issuer, cognito_subject, name, email) VALUES ($1, $2, $3, $4) \
+             ON CONFLICT (cognito_issuer, cognito_subject) DO UPDATE SET name = EXCLUDED.name, email = EXCLUDED.email, \
+             last_seen_at = GREATEST(gateway.application_users.last_seen_at, CURRENT_TIMESTAMP)")
             .bind(issuer)
             .bind(subject)
+            .bind(&profile.name)
+            .bind(&profile.email)
             .execute(&self.pool);
         match tokio::time::timeout(Duration::from_secs(3), query).await {
             Ok(Ok(_)) => Ok(()),
@@ -102,13 +124,19 @@ mod database_tests {
         let mut tasks = Vec::new();
         for _ in 0..8 {
             let store = UserStore { pool: pool.clone() };
-            tasks.push(tokio::spawn(async move { store.record("verified-issuer", "verified-user").await }));
+            tasks.push(tokio::spawn(async move { store.record("verified-issuer", "verified-user", &UserProfile { sub: "verified-user".into(), name: Some("Test User".into()), email: "test@example.invalid".into() }).await }));
         }
         for task in tasks { task.await.unwrap().unwrap(); }
-        store.record("second-verified-issuer", "verified-user").await.unwrap();
+        store.record("second-verified-issuer", "verified-user", &UserProfile { sub: "verified-user".into(), name: Some("Test User".into()), email: "test@example.invalid".into() }).await.unwrap();
         let count: i64 = sqlx::query_scalar("SELECT count(*) FROM gateway.application_users WHERE cognito_issuer = 'verified-issuer' AND cognito_subject = 'verified-user'")
             .fetch_one(&pool).await.unwrap();
         assert_eq!(count, 1);
+        let profile: (Option<String>, Option<String>) = sqlx::query_as("SELECT name, email FROM gateway.application_users WHERE cognito_issuer = 'verified-issuer' AND cognito_subject = 'verified-user'")
+            .fetch_one(&pool).await.unwrap();
+        assert_eq!(profile, (Some("Test User".into()), Some("test@example.invalid".into())));
+        store.record("verified-issuer", "verified-user", &UserProfile { sub: "verified-user".into(), name: Some("Updated User".into()), email: "updated@example.invalid".into() }).await.unwrap();
+        let name: Option<String> = sqlx::query_scalar("SELECT name FROM gateway.application_users WHERE cognito_issuer = 'verified-issuer' AND cognito_subject = 'verified-user'").fetch_one(&pool).await.unwrap();
+        assert_eq!(name.as_deref(), Some("Updated User"));
         assert!(sqlx::query("DELETE FROM gateway.application_users").execute(&pool).await.is_err());
         assert!(sqlx::query("UPDATE gateway.application_users SET cognito_subject = 'forged'").execute(&pool).await.is_err());
         assert!(sqlx::query("CREATE TABLE gateway.unexpected (id int)").execute(&pool).await.is_err());

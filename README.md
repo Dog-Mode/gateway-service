@@ -146,7 +146,7 @@ its existing `GATEWAY_URL` for both services. Browser login remains task #71.
 ## Authenticated application users (prepared for RDS)
 
 Cognito remains the login and group authority. When both `GATEWAY_USERS_DATABASE_URL` and
-`GATEWAY_USERS_CA_FILE` are configured, the gateway upserts `gateway.application_users` after
+`GATEWAY_USERS_CA_FILE` are configured, configure the trusted managed `COGNITO_LOGIN_URL` too. The gateway retrieves Cognito userInfo, binds its subject to the verified access token, and upserts name/email into `gateway.application_users` after
 validating the access token and User group, before forwarding a protected request. Keys are the
 verified issuer and subject; timestamps come from PostgreSQL. Repeated/concurrent calls keep one row.
 No browser-supplied user identity, password, bearer token or refresh token is stored.

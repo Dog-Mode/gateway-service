@@ -49,6 +49,7 @@ and owns the JWKS cache; `proxy.rs` forwards authenticated calls; `controllers/h
 | `GATEWAY_BIND_ADDR` | `127.0.0.1:8080` | IPv4 or bracketed IPv6 socket address; invalid values fail startup |
 | `RUST_LOG` | `info` | Log filter used by `env_logger` |
 | `COGNITO_ISSUER` | empty | Cognito HTTPS pool issuer; set together with app client ID |
+| `COGNITO_LOGIN_URL` | empty | Trusted managed Cognito HTTPS login origin; required when the user registry is enabled |
 | `COGNITO_APP_CLIENT_ID` | empty | Allowed access-token client_id; set together with issuer |
 | `CADASTRO_SERVICE_URL` | empty | Trusted Cadastro HTTP(S) origin; empty disables forwarding |
 | `INTERNAL_SERVICE_TOKEN` | empty | Server-side shared secret, required when forwarding is enabled |
@@ -85,7 +86,7 @@ No broker has been selected. Frontend login/CORS, real browser URLs and enrollme
 ## Data
 
 The gateway owns only its application-user registry in RDS. `gateway.application_users` stores
-verified Cognito issuer/subject and database-generated creation/last-seen timestamps. Cognito remains
+verified Cognito issuer/subject, name/email from the trusted Cognito userInfo endpoint, and database-generated creation/last-seen timestamps. Missing names remain NULL; email verification is not inferred. Cognito remains
 the authentication/role authority. Material/PDM data stay in S3 through their owning services.
 Never access another service's store. No passwords or bearer/refresh tokens enter this table.
 
@@ -95,8 +96,8 @@ failure returns503 and blocks the domain operation; health stays independent. Em
 standalone development. URL query/fragment overrides are rejected; TLS requires full certificate and
 hostname verification. The production image provides `/app/rds-ca-bundle.crt`.
 
-Apply `migrations/001_application_users.sql` with the dedicated owner before enabling runtime access.
-The runtime role gets schema USAGE, table SELECT/INSERT, and UPDATE(last_seen_at) only; it must not
+Apply the ordered SQL files in `migrations/` with the dedicated owner before enabling runtime access.
+The runtime role gets schema USAGE, table SELECT/INSERT, and UPDATE(last_seen_at, name, email) only; it must not
 own the schema/table or hold DELETE/DDL/role-management privileges. Runtime never runs migrations.
 Pool maximum5, acquisition and total query bounds3s; repeated/concurrent calls upsert one identity.
 The database is optional locally but required by the integrated cloud configuration. AWS user-schema

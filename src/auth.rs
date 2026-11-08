@@ -60,6 +60,7 @@ pub struct Verifier {
     http: reqwest::Client,
     jwks_url: String,
     cache: Mutex<KeyCache>,
+    pub(crate) userinfo_url: Option<String>,
 }
 
 impl Verifier {
@@ -75,6 +76,7 @@ impl Verifier {
             config,
             http,
             jwks_url,
+            userinfo_url: None,
             cache: Mutex::new(KeyCache {
                 keys: JwkSet { keys: vec![] },
                 fetched_at: None,
@@ -82,6 +84,20 @@ impl Verifier {
                 refresh_failed: false,
             }),
         })
+    }
+
+    async fn profile(&self, token: &str, subject: &str) -> Result<crate::users::UserProfile, ()> {
+        let url = self.userinfo_url.as_ref().ok_or(())?;
+        let mut response = self.http.get(url).bearer_auth(token).send().await.map_err(|_| ())?;
+        if !response.status().is_success() { return Err(()); }
+        let mut body = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(|_| ())? {
+            if body.len() + chunk.len() > 16 * 1024 { return Err(()); }
+            body.extend_from_slice(&chunk);
+        }
+        let profile: crate::users::UserProfile = serde_json::from_slice(&body).map_err(|_| ())?;
+        profile.validate(subject)?;
+        Ok(profile)
     }
 
     async fn key(&self, kid: &str) -> Result<DecodingKey, AuthError> {
@@ -237,7 +253,16 @@ pub async fn authenticate(
                 .and_then(|state| state.0.as_ref())
             {
                 let issuer = &verifier.expect("verified identity has issuer").config.issuer;
-                if store.record(issuer, &identity.subject).await.is_err() {
+                let verifier = verifier.expect("verified identity has profile provider");
+                let profile = match bearer_token(req.headers()) {
+                    Some(token) => verifier.profile(token, &identity.subject).await,
+                    None => Err(()),
+                };
+                let saved = match profile {
+                    Ok(profile) => store.record(issuer, &identity.subject, &profile).await,
+                    Err(()) => Err(()),
+                };
+                if saved.is_err() {
                     return Ok(req.into_response(HttpResponse::ServiceUnavailable()
                         .insert_header((header::CACHE_CONTROL, "no-store"))
                         .json(serde_json::json!({"error": {
