@@ -1,0 +1,157 @@
+name: Gateway CI/CD
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: gateway-ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  REVISION: ${{ github.sha }}
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Rust
+        run: rustup toolchain install 1.97.0 --profile minimal
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-${{ runner.arch }}-rust-1.97.0-${{ hashFiles('Cargo.lock') }}
+      - name: Test gateway
+        run: cargo +1.97.0 test --locked
+      - name: Build production image
+        run: docker build --platform linux/amd64 --label "org.opencontainers.image.revision=$REVISION" -t "gateway-ci:$REVISION" .
+      - name: Verify production container
+        run: |
+          docker run --detach --read-only --name gateway-ci --publish 127.0.0.1:18080:8080 "gateway-ci:$REVISION"
+          docker inspect gateway-ci | jq -e '.[0].Config.User == "10001:10001" and .[0].HostConfig.ReadonlyRootfs'
+          curl --fail --silent --show-error --retry 10 --retry-connrefused --retry-delay 1 http://127.0.0.1:18080/health | jq -e '. == {"status":"ok"}'
+          status=$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' http://127.0.0.1:18080/v1/propostas)
+          test "$status" = 503
+      - name: Remove test container
+        if: always()
+        run: |
+          if docker container inspect gateway-ci >/dev/null 2>&1; then
+            docker rm --force gateway-ci
+          fi
+      - name: Export tested image
+        run: docker save --output "$RUNNER_TEMP/gateway-image.tar" "gateway-ci:$REVISION"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gateway-image-${{ github.sha }}
+          path: ${{ runner.temp }}/gateway-image.tar
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+
+  deploy:
+    needs: test
+    if: >-
+      github.event_name != 'pull_request' &&
+      (github.ref == 'refs/heads/main' ||
+       (vars.GATEWAY_BOOTSTRAP_REF != '' && github.ref == vars.GATEWAY_BOOTSTRAP_REF))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+    concurrency:
+      group: gateway-development-deployment
+      cancel-in-progress: false
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION }}
+      STACK: ${{ vars.GATEWAY_STACK_NAME }}
+    steps:
+      - name: Check current branch revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_BRANCH: ${{ github.ref_name }}
+        run: |
+          ref=$(jq -rn --arg ref "$SOURCE_BRANCH" '$ref | @uri')
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$ref" --jq .sha)" = "$REVISION"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: gateway-image-${{ github.sha }}
+          path: ${{ runner.temp }}
+      - name: Load tested image
+        run: |
+          docker load --input "$RUNNER_TEMP/gateway-image.tar"
+          docker image inspect "gateway-ci:$REVISION" | jq -e --arg revision "$REVISION" '.[0].Config.Labels["org.opencontainers.image.revision"] == $revision'
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          allowed-account-ids: ${{ vars.AWS_ACCOUNT_ID }}
+          mask-aws-account-id: true
+      - uses: aws-actions/amazon-ecr-login@03f1aad4c6c7ffd436567f42f9384779290529bd # v2.1.7
+      - name: Publish tested image
+        id: image
+        run: |
+          aws cloudformation describe-stacks --stack-name "$STACK" > "$RUNNER_TEMP/stack-before.json"
+          jq -e '.Stacks[0].StackStatus | IN("CREATE_COMPLETE", "UPDATE_COMPLETE", "UPDATE_ROLLBACK_COMPLETE")' "$RUNNER_TEMP/stack-before.json"
+          repository=$(jq -r '.Stacks[0].Outputs[] | select(.OutputKey == "RepositoryUri").OutputValue' "$RUNNER_TEMP/stack-before.json")
+          tag="git-$REVISION-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          docker tag "gateway-ci:$REVISION" "$repository:$tag"
+          docker push "$repository:$tag"
+          digest=$(aws ecr describe-images --repository-name "${repository#*/}" --image-ids "imageTag=$tag" --query 'imageDetails[0].imageDigest' --output text)
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "repository=$repository" >> "$GITHUB_OUTPUT"
+      - name: Prepare image-only change set
+        id: plan
+        env:
+          DIGEST: ${{ steps.image.outputs.digest }}
+        run: |
+          current=$(jq -r '.Stacks[0].Parameters[] | select(.ParameterKey == "GatewayImageDigest").ParameterValue' "$RUNNER_TEMP/stack-before.json")
+          if [[ "$current" == "$DIGEST" ]]; then
+            echo 'changed=false' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          jq --arg digest "$DIGEST" '[.Stacks[0].Parameters[] | if .ParameterKey == "GatewayImageDigest" then {ParameterKey: .ParameterKey, ParameterValue: $digest} else {ParameterKey: .ParameterKey, UsePreviousValue: true} end]' "$RUNNER_TEMP/stack-before.json" > "$RUNNER_TEMP/parameters.json"
+          change_set="gateway-ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          aws cloudformation create-change-set --stack-name "$STACK" --change-set-name "$change_set" --change-set-type UPDATE --use-previous-template --parameters "file://$RUNNER_TEMP/parameters.json" --capabilities CAPABILITY_IAM
+          aws cloudformation wait change-set-create-complete --stack-name "$STACK" --change-set-name "$change_set"
+          aws cloudformation describe-change-set --stack-name "$STACK" --change-set-name "$change_set" > "$RUNNER_TEMP/change-set.json"
+          jq -e '.Status == "CREATE_COMPLETE" and .ExecutionStatus == "AVAILABLE" and ([.Changes[].ResourceChange | [.LogicalResourceId, .Action, .ResourceType, .Replacement]] | sort) == [["Service","Modify","AWS::ECS::Service","False"],["TaskDefinition","Modify","AWS::ECS::TaskDefinition","True"]]' "$RUNNER_TEMP/change-set.json"
+          echo "change_set=$change_set" >> "$GITHUB_OUTPUT"
+          echo 'changed=true' >> "$GITHUB_OUTPUT"
+      - name: Deploy gateway
+        if: steps.plan.outputs.changed == 'true'
+        env:
+          CHANGE_SET: ${{ steps.plan.outputs.change_set }}
+        run: |
+          aws cloudformation execute-change-set --stack-name "$STACK" --change-set-name "$CHANGE_SET"
+          aws cloudformation wait stack-update-complete --stack-name "$STACK"
+      - name: Verify deployment
+        env:
+          DIGEST: ${{ steps.image.outputs.digest }}
+          REPOSITORY: ${{ steps.image.outputs.repository }}
+        run: |
+          aws cloudformation describe-stacks --stack-name "$STACK" > "$RUNNER_TEMP/stack-after.json"
+          jq -e --arg digest "$DIGEST" '.Stacks[0].Parameters[] | select(.ParameterKey == "GatewayImageDigest") | .ParameterValue == $digest' "$RUNNER_TEMP/stack-after.json"
+          cluster=$(jq -r '.Stacks[0].Outputs[] | select(.OutputKey == "ClusterName").OutputValue' "$RUNNER_TEMP/stack-after.json")
+          service=$(jq -r '.Stacks[0].Outputs[] | select(.OutputKey == "ServiceName").OutputValue' "$RUNNER_TEMP/stack-after.json")
+          definition=$(jq -r '.Stacks[0].Outputs[] | select(.OutputKey == "TaskDefinitionArn").OutputValue' "$RUNNER_TEMP/stack-after.json")
+          aws ecs wait services-stable --cluster "$cluster" --services "$service"
+          aws ecs describe-services --cluster "$cluster" --services "$service" | jq -e --arg definition "$definition" '.failures == [] and (.services[0] | .taskDefinition == $definition and .desiredCount == 1 and .runningCount == 1 and .pendingCount == 0 and (.deployments | length) == 1 and .deployments[0].rolloutState == "COMPLETED")'
+          aws ecs describe-task-definition --task-definition "$definition" | jq -e --arg image "$REPOSITORY@$DIGEST" '.taskDefinition.containerDefinitions | length == 1 and .[0].name == "gateway" and .[0].image == $image and .[0].readonlyRootFilesystem and .[0].user == "10001:10001" and (.[0].healthCheck.command | length) > 0'
