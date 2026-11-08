@@ -112,6 +112,74 @@ async fn keys_server() -> (Verifier, Arc<StdMutex<Mock>>, ServerHandle) {
     (verifier, state, handle)
 }
 
+/// Explicit test-only server for real browser -> auth -> proxy -> Cadastro integration.
+/// Never compiled into the release binary; no production issuer/identity bypass is introduced.
+#[actix_web::test]
+#[ignore = "long-running local browser integration fixture, requires GATEWAY_E2E_DIR/UPSTREAM"]
+async fn browser_integration_gateway() {
+    let directory = std::path::PathBuf::from(
+        std::env::var("GATEWAY_E2E_DIR").expect("fixture output directory"),
+    );
+    let upstream = std::env::var("GATEWAY_E2E_UPSTREAM").expect("disposable Cadastro HTTP origin");
+    let url = reqwest::Url::parse(&upstream).unwrap();
+    assert_eq!(url.scheme(), "http");
+    assert!(matches!(
+        url.host_str(),
+        Some("127.0.0.1") | Some("localhost")
+    ));
+    let port: u16 = std::env::var("GATEWAY_E2E_PORT")
+        .unwrap_or_else(|_| "18089".to_owned())
+        .parse()
+        .unwrap();
+    let (verifier, _, keys_handle) = keys_server().await;
+    let auth = web::Data::new(AuthState(Some(verifier)));
+    let proxy = web::Data::new(
+        crate::proxy::ProxyState::parse(&upstream, "browser-integration-internal-token").unwrap(),
+    );
+    let listener = TcpListener::bind(("127.0.0.1", port)).unwrap();
+    let actual = listener.local_addr().unwrap();
+    let server = HttpServer::new(move || {
+        App::new()
+            .app_data(auth.clone())
+            .app_data(proxy.clone())
+            .app_data(web::PayloadConfig::new(crate::proxy::MAX_REQUEST_BYTES))
+            .wrap(from_fn(authenticate))
+            .service(crate::controllers::health::health)
+            .route("/v1/{tail:.*}", web::to(crate::proxy::forward))
+    })
+    .workers(1)
+    .disable_signals()
+    .listen(listener)
+    .unwrap()
+    .run();
+    let handle = server.handle();
+    actix_web::rt::spawn(server);
+    std::fs::create_dir_all(&directory).unwrap();
+    let mut identity = claims();
+    identity["exp"] = json!(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+            + 7200
+    );
+    // Ephemeral fixture credentials stay in an ignored test directory, never stdout or source.
+    std::fs::write(
+        directory.join("gateway.json"),
+        serde_json::to_vec(&json!({
+            "gateway": format!("http://{actual}"), "token": token(&identity, "key1"),
+            "kind": "cfg(test) gateway with real signature/group checks; not Cognito login"
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    while !directory.join("stop").exists() {
+        actix_web::rt::time::sleep(Duration::from_millis(200)).await;
+    }
+    handle.stop(true).await;
+    keys_handle.stop(true).await;
+}
+
 #[actix_web::test]
 async fn verifies_signed_user_and_reuses_cached_keys() {
     let (verifier, state, handle) = keys_server().await;

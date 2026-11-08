@@ -84,3 +84,13 @@ No broker has been selected. Frontend login/CORS, real browser URLs and enrollme
 
 No persistent store in this bootstrap. Future persistence requirements are TBD. Never access another
 service's database.
+
+## Disposable browser verification
+
+`cargo test --locked browser_integration_gateway -- --ignored --nocapture` runs a loopback gateway
+inside the existing cfg(test) authentication module. It requires `GATEWAY_E2E_DIR` for its generated
+identity and `GATEWAY_E2E_UPSTREAM` for a loopback Cadastro fixture; `GATEWAY_E2E_PORT` defaults to
+18089. It uses real JWT/JWKS validation and forwarding with an ephemeral signed User identity,
+never a production auth bypass. Creating `<GATEWAY_E2E_DIR>/stop` stops it. Generated tokens must
+stay in ignored local directories. This is not a Cognito browser-login test. Full instructions
+live in the frontend's `docs/integracao-cadastro.md`.
