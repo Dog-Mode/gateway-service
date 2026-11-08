@@ -27,11 +27,13 @@ async fn main() -> io::Result<()> {
         proxy::ProxyState::from_env()
             .inspect_err(|error| log::error!("Invalid forwarding configuration: {error}"))?,
     );
+    let saneamento = web::Data::new(proxy::SaneamentoState::from_env()?);
 
     let server = HttpServer::new(move || {
         App::new()
             .app_data(authentication.clone())
             .app_data(upstream.clone())
+            .app_data(saneamento.clone())
             .app_data(web::PayloadConfig::new(proxy::MAX_REQUEST_BYTES))
             .wrap(from_fn(auth::authenticate))
             .wrap(Logger::new(
@@ -39,6 +41,11 @@ async fn main() -> io::Result<()> {
             ))
             .service(controllers::health::health)
             .route("/v1/{tail:.*}", web::to(proxy::forward))
+            .service(
+                web::resource("/saneamento/api/{tail:.*}")
+                    .app_data(web::PayloadConfig::new(proxy::MAX_UPLOAD_BYTES))
+                    .route(web::to(proxy::forward_saneamento)),
+            )
     })
     .bind(address)
     .inspect_err(|error| {

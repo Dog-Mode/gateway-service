@@ -130,3 +130,14 @@ Stop with `docker compose down`.
 
 See [openapi.json](openapi.json) for the API and [AGENTS.md](AGENTS.md) for ownership and implementation
 notes. Health indicates that this process is running; it does not check Auth or worker availability.
+
+## Saneamento integration
+
+Set `SANEAMENTO_SERVICE_URL` to the internal service origin and `INTERNAL_SERVICE_TOKEN` to the
+same server-side secret configured there. Authenticated User calls to `/saneamento/api/*` preserve
+Saneamento's `/api/*` payloads and only allow health/status, upload, job creation, events and the four
+output filenames. Requests allow 51 MiB including multipart overhead; responses allow 64 MiB and
+calls time out after 120 seconds. Cadastro retains its 1 MiB/2 MiB/30-second limits.
+The gateway replaces caller identity with the verified subject and `cadastrista` role. Incoming
+internal credentials, cookies and bearer tokens never reach the domain service. The frontend uses
+its existing `GATEWAY_URL` for both services. Browser login remains task #71.

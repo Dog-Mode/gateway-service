@@ -84,3 +84,9 @@ No broker has been selected. Frontend login/CORS, real browser URLs and enrollme
 
 No persistent store in this bootstrap. Future persistence requirements are TBD. Never access another
 service's database.
+
+## Saneamento routing
+`SANEAMENTO_SERVICE_URL` configures a second trusted origin. `/saneamento/api/*` allows only the
+Saneamento upload/job/status/events/output routes and preserves their payloads. Cognito User and
+trusted internal identity are required. Limits: 51 MiB request, 64 MiB response, 120 seconds; Cadastro
+limits stay unchanged. `proxy.rs` tests cover the route allowlist and trusted headers with real HTTP.
