@@ -103,7 +103,9 @@ fn saneamento_path_allowed(method: &str, path: &str) -> bool {
                 .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(c))
     };
     match parts.as_slice() {
-        ["", "api", "saude"] => method == "GET",
+        ["", "api", "saude" | "fontes" | "vigente"] => method == "GET",
+        ["", "api", "consolidacoes"] => method == "POST",
+        ["", "api", "saneamentos", id, "aprovar"] => method == "POST" && valid_id(id),
         ["", "api", "arquivos"] => method == "POST",
         ["", "api", "saneamentos"] => matches!(method, "GET" | "POST"),
         ["", "api", "saneamentos", id] => method == "GET" && valid_id(id),
@@ -117,6 +119,8 @@ fn saneamento_path_allowed(method: &str, path: &str) -> bool {
                         | "log_decisoes.jsonl.gz"
                         | "antes_depois.jsonl.gz"
                         | "manifest.json"
+                        | "base_materiais.csv"
+                        | "mapa_codigos.csv"
                 )
         }
         _ => false,
