@@ -35,6 +35,7 @@ Use Rust 1.97.0, matching the Docker build. Exact dependency resolutions are in 
 - Live identity smoke: `python3 scripts/verify_cognito.py --help` (AWS CLI; disposable test user/client).
 - Container: `docker build -t dogmode-gateway .`; `docker run --rm -p 127.0.0.1:8080:8080 dogmode-gateway`.
 - Integration from the parent repository: `docker compose up --build`.
+- CI/CD: `.github/workflows/ci-cd.yaml`; setup variables and deployment limits are in `README.md`.
 - Lint: TBD — no project lint configuration is defined yet.
 
 ## Layout and configuration

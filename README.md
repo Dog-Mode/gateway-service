@@ -32,7 +32,42 @@ cargo test --locked
 
 Tests generate ephemeral RSA keys in memory and cover signed tokens, expiry/issuer/client/type/group
 checks, key rotation/outages, header spoofing, bounded forwarding, health and configuration.
-There is no CI workflow yet.
+GitHub Actions runs these tests and verifies the production container through
+[ci-cd.yaml](.github/workflows/ci-cd.yaml).
+
+## CI/CD
+
+The single workflow tests every push and PR to `main`, then builds the existing Dockerfile and checks
+health, non-root/read-only execution and fail-closed behavior without application credentials.
+Deployment loads that exact tested image artifact; only `main` can deploy during normal operation.
+Official actions are pinned to commit hashes. No separate CI/CD helper scripts are required.
+
+Configure these public repository variables from the infrastructure stack outputs and verified account:
+
+| Variable | Value |
+| --- | --- |
+| `AWS_REGION` | Deployment region (`us-east-1`) |
+| `AWS_ACCOUNT_ID` | Verified team account ID |
+| `AWS_ROLE_ARN` | `GatewayDeployRoleArn` from `dogmode-dev-gateway-delivery` |
+| `GATEWAY_STACK_NAME` | Existing gateway stack (`dogmode-dev-backend`) |
+
+AWS credentials come from GitHub OIDC and expire; no AWS access-key secrets are stored. PR jobs have no
+OIDC permission. Initial live verification can temporarily enable the exact setup branch through
+`GATEWAY_BOOTSTRAP_REF` and matching AWS trust; remove both allowances before completing setup.
+
+Deployments are serialized and reject stale source revisions. Each run publishes a unique immutable
+ECR tag, then updates only `GatewayImageDigest` using the current CloudFormation template and previous
+parameter values. A change set affecting anything beyond the gateway task definition and service is
+rejected. Failed stack updates, rollback and an unexpected deployed digest fail the job.
+
+ECS service/container health verifies the remote rollout; the workflow does not open gateway ingress
+to GitHub runners. This deploys only the existing development gateway. Authentication settings,
+frontend, domain services and databases need their separate integration tasks.
+
+For rollback, deploy a previously verified image digest through the parent repository's
+`infra/fargate/README.md` change-set procedure. Never register/update the service directly outside
+CloudFormation. Retained images, one-day test artifacts and running Fargate resources consume storage
+or compute; a passed workflow does not establish production availability.
 
 ## Authentication and forwarding
 
